@@ -5,11 +5,10 @@ import android.content.res.Resources;
 import android.text.BoringLayout;
 import android.text.Editable;
 import android.text.Html;
-import android.text.Spannable;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.StaticLayout;
-import android.text.TextDirectionHeuristic;
 import android.text.TextPaint;
-import android.text.TextUtils;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -19,6 +18,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -38,7 +39,7 @@ import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
 
 /**
- * AntigravityMobileZh v1.0.1 (LSPosed Modern API 102)
+ * AntigravityMobileZh v1.0.2 (LSPosed Modern API 102)
  *
  * Dual-layer non-invasive Simplified Chinese localization for Google Antigravity Mobile
  * (com.google.android.apps.antigravity):
@@ -49,14 +50,10 @@ import io.github.libxposed.api.XposedModuleInterface;
  *   breaking Google's signature or Play Integrity / OAuth sign-in.
  *
  * Layer 2 (Dynamic server-driven & QuickJS UI label hooks):
- *   Hooks StaticLayout.Builder.obtain and BoringLayout.isBoring/make with a STRICT exact-match
- *   and anchored-regex whitelist for short unstyled UI labels emitted by Google's backend API
- *   (e.g. Usage/Quota "Gemini models weekly limit remains") or bundled QuickJS engine
- *   (jetski_core_bundle.qbc), without ever touching chat messages, code blocks, or Markdown.
- *
- * Runtime override:
- *   Optional JSON at /data/local/tmp/agy_mobile_zh_override.json supports live overrides for
- *   "strings", "plurals", and "dynamic" without rebuilding the module.
+ *   Hooks StaticLayout.Builder.obtain, BoringLayout.isBoring/make, AND BoringLayout constructors
+ *   (used by Jetpack Compose on API 33+). Properly preserves Jetpack Compose Material 3 uniform
+ *   paragraph spans (LineHeightStyleSpan, LetterSpacingSpan, etc. on SpannableString) while
+ *   strictly skipping Editable inputs and partial-span Markdown/chat text.
  */
 public class AntigravityMobileZhModule extends XposedModule {
 
@@ -69,26 +66,51 @@ public class AntigravityMobileZhModule extends XposedModule {
     private static final String OVERRIDE_PATH = "/data/local/tmp/agy_mobile_zh_override.json";
     private static final String MISS_SENTINEL = "\u0000__AGY_ZH_MISS__\u0000";
 
-    // Strict anchored regexes for server-driven quota/usage & QuickJS labels (plain short UI text only)
-    private static final Pattern RE_PCT_OF_WEEKLY = Pattern.compile("^(\\d+%)\\s+of\\s+(.+?)\\s+weekly limit remains$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_PCT_OF_5H = Pattern.compile("^(\\d+%)\\s+of\\s+(.+?)\\s+5-hour limit remains$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_PCT_OF_DAILY = Pattern.compile("^(\\d+%)\\s+of\\s+(.+?)\\s+daily limit remains$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_PCT_OF_LIMIT = Pattern.compile("^(\\d+%)\\s+of\\s+(.+?)\\s+limit remains$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_WEEKLY_REMAINS = Pattern.compile("^(.+?)\\s+weekly limit remains$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_5H_REMAINS = Pattern.compile("^(.+?)\\s+5-hour limit remains$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_DAILY_REMAINS = Pattern.compile("^(.+?)\\s+daily limit remains$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_HOURLY_REMAINS = Pattern.compile("^(.+?)\\s+hourly limit remains$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_LIMIT_REMAINS = Pattern.compile("^(.+?)\\s+limit remains$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_WEEKLY_LIMIT = Pattern.compile("^(.+?)\\s+weekly limit$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_5H_LIMIT = Pattern.compile("^(.+?)\\s+5-hour limit$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_DAILY_LIMIT = Pattern.compile("^(.+?)\\s+daily limit$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_PCT_REMAINING = Pattern.compile("^(\\d+%)\\s+remaining$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern RE_PCT_USED = Pattern.compile("^(\\d+%)\\s+used$", Pattern.CASE_INSENSITIVE);
+    // Strict anchored regexes for server-driven Usage/Quota & QuickJS UI labels
+    private static final Pattern RE_UPGRADE_PLAN = Pattern.compile(
+            "^You can upgrade to a (.+?) plan to receive higher rate limits\\.$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_UPGRADE_SIMPLE = Pattern.compile(
+            "^You can upgrade to (.+?) to receive higher rate limits\\.$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_USED_LIMIT_REFRESH = Pattern.compile(
+            "^You have used (some|all) of your (.+?) limit, it will (?:fully )?(?:refresh|reset) in (.+)\\.$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_NOT_USED_LIMIT = Pattern.compile(
+            "^You have not used any of your (.+?) limit\\.$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_YOUR_LIMIT_REFRESH = Pattern.compile(
+            "^Your (.+?) limit will (?:fully )?(?:refresh|reset) in (.+)\\.$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_PCT_OF_WEEKLY = Pattern.compile(
+            "^(\\d+%)\\s+of\\s+(.+?)\\s+weekly limit remains$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_PCT_OF_5H = Pattern.compile(
+            "^(\\d+%)\\s+of\\s+(.+?)\\s+5-hour limit remains$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_PCT_OF_DAILY = Pattern.compile(
+            "^(\\d+%)\\s+of\\s+(.+?)\\s+daily limit remains$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_PCT_OF_LIMIT = Pattern.compile(
+            "^(\\d+%)\\s+of\\s+(.+?)\\s+limit remains$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_WEEKLY_REMAINS = Pattern.compile(
+            "^(.+?)\\s+weekly limit remains$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_5H_REMAINS = Pattern.compile(
+            "^(.+?)\\s+5-hour limit remains$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_DAILY_REMAINS = Pattern.compile(
+            "^(.+?)\\s+daily limit remains$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_HOURLY_REMAINS = Pattern.compile(
+            "^(.+?)\\s+hourly limit remains$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_LIMIT_REMAINS = Pattern.compile(
+            "^(.+?)\\s+limit remains$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_WEEKLY_LIMIT = Pattern.compile(
+            "^(.+?)\\s+weekly limit$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_5H_LIMIT = Pattern.compile(
+            "^(.+?)\\s+5-hour limit$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_DAILY_LIMIT = Pattern.compile(
+            "^(.+?)\\s+daily limit$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_PCT_REMAINING = Pattern.compile(
+            "^(\\d+%)\\s+remaining$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RE_PCT_USED = Pattern.compile(
+            "^(\\d+%)\\s+used$", Pattern.CASE_INSENSITIVE);
     private static final Pattern RE_RESETS_IN = Pattern.compile("^Resets in\\s+(.+)$");
     private static final Pattern RE_RESETS_AT = Pattern.compile("^Resets\\s+(.+)$");
     private static final Pattern RE_WORKING_DIR = Pattern.compile("^Working directory:\\s*(.+)$");
     private static final Pattern RE_UNAVAIL_REMOTE = Pattern.compile("^(.+?)\\s+is unavailable for Remote Control\\.$");
-    private static final Pattern RE_MODELS_SUFFIX = Pattern.compile("^(.+?)\\s+models$");
+    private static final Pattern RE_MODELS_SUFFIX = Pattern.compile("^(.+?)\\s+models$", Pattern.CASE_INSENSITIVE);
 
     private final Set<String> mInstalledPackages =
             Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
@@ -98,9 +120,9 @@ public class AntigravityMobileZhModule extends XposedModule {
     private volatile Map<String, String> mStringMap = Collections.emptyMap();
     private volatile Map<String, String> mPluralMap = Collections.emptyMap();
     private volatile Map<String, String> mDynamicExactMap = Collections.emptyMap();
+    private volatile Map<String, String> mDynamicLowerMap = Collections.emptyMap();
     private volatile Map<String, String> mGroupPrefixMap = Collections.emptyMap();
 
-    // Fast O(1) caches
     private final ConcurrentHashMap<Integer, String> mStringIdCache = new ConcurrentHashMap<Integer, String>(2048);
     private final ConcurrentHashMap<Integer, String> mPluralIdCache = new ConcurrentHashMap<Integer, String>(64);
     private final ConcurrentHashMap<String, CharSequence> mHtmlCache = new ConcurrentHashMap<String, CharSequence>(32);
@@ -129,7 +151,7 @@ public class AntigravityMobileZhModule extends XposedModule {
             return;
         }
         loadDictionaries();
-        log(Log.INFO, TAG, "Loaded v1.0.1 in process=" + mProcessName
+        log(Log.INFO, TAG, "Loaded v1.0.2 in process=" + mProcessName
                 + ", strings=" + mStringMap.size()
                 + ", plurals=" + mPluralMap.size()
                 + ", dynamic=" + mDynamicExactMap.size()
@@ -205,7 +227,7 @@ public class AntigravityMobileZhModule extends XposedModule {
 
         if (TARGET_PKG.equals(mTargetPkg) && mTargetClassLoader != null) {
             installHooksForPackage(mTargetPkg, mTargetClassLoader);
-            log(Log.INFO, TAG, "Hot-reloaded v1.0.1: strings=" + mStringMap.size()
+            log(Log.INFO, TAG, "Hot-reloaded v1.0.2: strings=" + mStringMap.size()
                     + ", plurals=" + mPluralMap.size()
                     + ", dynamic=" + mDynamicExactMap.size());
         }
@@ -232,7 +254,6 @@ public class AntigravityMobileZhModule extends XposedModule {
             if (grpObj != null) mergeJsonInto(grpObj, grpMap);
         }
 
-        // Optional external override file for instant live tweaking without rebuilding APK
         try {
             File ov = new File(OVERRIDE_PATH);
             if (ov.isFile() && ov.canRead()) {
@@ -254,9 +275,15 @@ public class AntigravityMobileZhModule extends XposedModule {
             log(Log.WARN, TAG, "Override load skipped: " + t.getMessage());
         }
 
+        Map<String, String> lowerMap = new HashMap<String, String>(dynMap.size() * 2);
+        for (Map.Entry<String, String> e : dynMap.entrySet()) {
+            lowerMap.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
+        }
+
         mStringMap = strMap;
         mPluralMap = plMap;
         mDynamicExactMap = dynMap;
+        mDynamicLowerMap = lowerMap;
         mGroupPrefixMap = grpMap;
         clearCaches();
     }
@@ -397,27 +424,40 @@ public class AntigravityMobileZhModule extends XposedModule {
         return trimmed;
     }
 
+    private static String translateLimitWindow(String raw) {
+        String low = raw.trim().toLowerCase(Locale.ROOT);
+        if ("weekly".equals(low)) return "每周";
+        if ("5-hour".equals(low) || "five hour".equals(low) || "five-hour".equals(low)) return " 5 小时";
+        if ("daily".equals(low)) return "每日";
+        if ("hourly".equals(low)) return "每小时";
+        if ("monthly".equals(low)) return "每月";
+        if ("session".equals(low)) return "会话";
+        return raw.trim();
+    }
+
     private static String translateDurationEn(String dur) {
         String out = dur.trim();
         out = out.replaceAll("\\b(\\d+)\\s*(?:days|day|d)\\b", "$1 天");
         out = out.replaceAll("\\b(\\d+)\\s*(?:hours|hour|hrs|hr|h)\\b", "$1 小时");
         out = out.replaceAll("\\b(\\d+)\\s*(?:minutes|minute|mins|min|m)\\b", "$1 分钟");
         out = out.replaceAll("\\b(\\d+)\\s*(?:seconds|second|secs|sec|s)\\b", "$1 秒");
-        return out;
+        out = out.replace(", ", " ").replace(" and ", " ");
+        return out.trim();
     }
 
     /**
-     * Translates ONLY short, plain, unstyled server-driven/QuickJS UI labels matching our strict
-     * exact-match dictionary or anchored regexes. Never touches Editable/Spannable chat/Markdown.
+     * Translates short dynamic server-driven/QuickJS UI labels (both plain String and Jetpack Compose
+     * uniform-span SpannableString carrying LineHeightStyleSpan/LetterSpacingSpan).
+     * Strictly skips Editable inputs and any Spanned with partial sub-range spans (Markdown/chat).
      */
-    private String translateDynamicUiLabel(CharSequence seq) {
-        if (seq == null || seq instanceof Editable || seq instanceof Spannable) {
+    private CharSequence translateDynamicCharSequence(CharSequence seq) {
+        if (seq == null || seq instanceof Editable) {
             return null;
         }
         int len = seq.length();
-        if (len < 3 || len > 140) return null;
+        if (len < 3 || len > 180) return null;
 
-        // Fast ASCII check: if already contains CJK characters, skip immediately
+        // Fast CJK check: if already contains Chinese, skip immediately
         for (int i = 0; i < len; i++) {
             char c = seq.charAt(i);
             if (c >= 0x4E00 && c <= 0x9FFF) {
@@ -425,22 +465,53 @@ public class AntigravityMobileZhModule extends XposedModule {
             }
         }
 
-        String raw = seq.toString();
-        String cached = mDynamicCache.get(raw);
-        if (cached != null) {
-            return MISS_SENTINEL.equals(cached) ? null : cached;
+        Spanned spanned = null;
+        Object[] fullSpans = null;
+        if (seq instanceof Spanned) {
+            spanned = (Spanned) seq;
+            Object[] all = spanned.getSpans(0, len, Object.class);
+            if (all != null && all.length > 0) {
+                for (Object sp : all) {
+                    int s = spanned.getSpanStart(sp);
+                    int e = spanned.getSpanEnd(sp);
+                    // Partial sub-range span indicates rich Markdown/inline styled text -> DO NOT touch
+                    if (s > 0 || e < len) {
+                        return null;
+                    }
+                }
+                fullSpans = all;
+            }
         }
 
-        String zh = matchDynamicRule(raw);
-        if (mDynamicCache.size() > 1024) {
-            mDynamicCache.clear();
-        }
-        mDynamicCache.put(raw, zh != null ? zh : MISS_SENTINEL);
-        if (zh != null) {
-            int hits = mDynHitCounter.incrementAndGet();
-            if (hits <= 10 || hits == 50) {
-                log(Log.INFO, TAG, "Dynamic UI hit #" + hits + ": \"" + raw + "\" -> \"" + zh + "\"");
+        String raw = seq.toString();
+        String cached = mDynamicCache.get(raw);
+        String zh;
+        if (cached != null) {
+            zh = MISS_SENTINEL.equals(cached) ? null : cached;
+        } else {
+            zh = matchDynamicRule(raw);
+            if (mDynamicCache.size() > 1024) {
+                mDynamicCache.clear();
             }
+            mDynamicCache.put(raw, zh != null ? zh : MISS_SENTINEL);
+            if (zh != null) {
+                int hits = mDynHitCounter.incrementAndGet();
+                if (hits <= 20 || hits == 50) {
+                    log(Log.INFO, TAG, "Dynamic UI hit #" + hits + ": \"" + raw + "\" -> \"" + zh + "\"");
+                }
+            }
+        }
+
+        if (zh == null) return null;
+        if (fullSpans != null && spanned != null) {
+            SpannableString out = new SpannableString(zh);
+            for (Object sp : fullSpans) {
+                try {
+                    out.setSpan(sp, 0, zh.length(), spanned.getSpanFlags(sp));
+                } catch (Throwable ignored) {
+                }
+            }
+            return out;
         }
         return zh;
     }
@@ -448,8 +519,32 @@ public class AntigravityMobileZhModule extends XposedModule {
     private String matchDynamicRule(String raw) {
         String exact = mDynamicExactMap.get(raw);
         if (exact != null) return exact;
+        String lower = mDynamicLowerMap.get(raw.toLowerCase(Locale.ROOT));
+        if (lower != null) return lower;
 
         Matcher m;
+        m = RE_UPGRADE_PLAN.matcher(raw);
+        if (m.matches()) return "你可以升级到 " + m.group(1) + " 方案以获得更高的速率限额。";
+
+        m = RE_UPGRADE_SIMPLE.matcher(raw);
+        if (m.matches()) return "你可以升级到 " + m.group(1) + " 以获得更高的速率限额。";
+
+        m = RE_USED_LIMIT_REFRESH.matcher(raw);
+        if (m.matches()) {
+            String amount = "all".equalsIgnoreCase(m.group(1)) ? "全部" : "部分";
+            String win = translateLimitWindow(m.group(2));
+            String dur = translateDurationEn(m.group(3));
+            return "你已使用" + amount + win + "限额，将于 " + dur + "后完全刷新。";
+        }
+
+        m = RE_NOT_USED_LIMIT.matcher(raw);
+        if (m.matches()) return "你尚未使用" + translateLimitWindow(m.group(1)) + "限额。";
+
+        m = RE_YOUR_LIMIT_REFRESH.matcher(raw);
+        if (m.matches()) {
+            return "你的" + translateLimitWindow(m.group(1)) + "限额将于 " + translateDurationEn(m.group(2)) + "后刷新。";
+        }
+
         m = RE_PCT_OF_WEEKLY.matcher(raw);
         if (m.matches()) return translateGroupLabel(m.group(2)) + "每周限额剩余 " + m.group(1);
 
@@ -505,6 +600,27 @@ public class AntigravityMobileZhModule extends XposedModule {
         if (m.matches()) return m.group(1) + " 当前不可用于远程控制。";
 
         return null;
+    }
+
+    private void hookCharSeqArg0(Executable exec, final int paramCount) {
+        hookProtective(exec, new XposedInterface.Hooker() {
+            @Override
+            public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                Object a0 = chain.getArg(0);
+                if (a0 instanceof CharSequence) {
+                    CharSequence zh = translateDynamicCharSequence((CharSequence) a0);
+                    if (zh != null) {
+                        Object[] args = new Object[paramCount];
+                        args[0] = zh;
+                        for (int i = 1; i < paramCount; i++) {
+                            args[i] = chain.getArg(i);
+                        }
+                        return chain.proceed(args);
+                    }
+                }
+                return chain.proceed();
+            }
+        });
     }
 
     private void installHooksForPackage(String pkg, ClassLoader cl) {
@@ -595,7 +711,7 @@ public class AntigravityMobileZhModule extends XposedModule {
             });
 
             // === Layer 2: Dynamic server-driven & QuickJS UI label hooks ===
-            // StaticLayout.Builder.obtain(CharSequence source, int start, int end, TextPaint paint, int width)
+            // 1. StaticLayout.Builder.obtain(CharSequence, int, int, TextPaint, int)
             Method slObtain = StaticLayout.Builder.class.getDeclaredMethod(
                     "obtain", CharSequence.class, int.class, int.class, TextPaint.class, int.class);
             hookProtective(slObtain, new XposedInterface.Hooker() {
@@ -609,7 +725,7 @@ public class AntigravityMobileZhModule extends XposedModule {
                         int start = ((Integer) a1).intValue();
                         int end = ((Integer) a2).intValue();
                         if (start == 0 && end == src.length()) {
-                            String zh = translateDynamicUiLabel(src);
+                            CharSequence zh = translateDynamicCharSequence(src);
                             if (zh != null) {
                                 Object[] args = new Object[]{
                                         zh, Integer.valueOf(0), Integer.valueOf(zh.length()),
@@ -623,41 +739,26 @@ public class AntigravityMobileZhModule extends XposedModule {
                 }
             });
 
-            // BoringLayout.isBoring(...) overloads (keeps Compose single-line width measurement in sync)
+            // 2. BoringLayout.isBoring(...) and BoringLayout.make(...)
             for (Method m : BoringLayout.class.getDeclaredMethods()) {
                 if ("isBoring".equals(m.getName()) || "make".equals(m.getName())) {
                     Class<?>[] pts = m.getParameterTypes();
                     if (pts.length >= 2 && pts[0] == CharSequence.class) {
-                        final int paramCount = pts.length;
-                        hookProtective(m, new XposedInterface.Hooker() {
-                            @Override
-                            public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                                Object a0 = chain.getArg(0);
-                                if (a0 instanceof CharSequence) {
-                                    String zh = translateDynamicUiLabel((CharSequence) a0);
-                                    if (zh != null) {
-                                        Object[] args = new Object[paramCount];
-                                        args[0] = zh;
-                                        for (int i = 1; i < paramCount; i++) {
-                                            args[i] = chain.getArg(i);
-                                        }
-                                        return chain.proceed(args);
-                                    }
-                                }
-                                return chain.proceed();
-                            }
-                        });
+                        hookCharSeqArg0(m, pts.length);
                     }
                 }
             }
 
-            // TextPaint / BoringLayout also cover single-line; suppress unused-import warnings cleanly
-            if (TextDirectionHeuristic.class.getName().isEmpty() || TextUtils.class.getName().isEmpty()) {
-                return;
+            // 3. BoringLayout constructors (Jetpack Compose on API 33+ calls new BoringLayout(...) directly!)
+            for (Constructor<?> ctor : BoringLayout.class.getDeclaredConstructors()) {
+                Class<?>[] pts = ctor.getParameterTypes();
+                if (pts.length >= 2 && pts[0] == CharSequence.class) {
+                    hookCharSeqArg0(ctor, pts.length);
+                }
             }
 
-            log(Log.INFO, TAG, "Installed Layer-1 (Resources) + Layer-2 (Dynamic UI) hooks for " + pkg
-                    + " (strings=" + mStringMap.size()
+            log(Log.INFO, TAG, "Installed Layer-1 (Resources) + Layer-2 (Compose Spannable + Boring/StaticLayout) hooks for "
+                    + pkg + " (strings=" + mStringMap.size()
                     + ", plurals=" + mPluralMap.size()
                     + ", dynamic=" + mDynamicExactMap.size() + ")");
         } catch (Throwable t) {

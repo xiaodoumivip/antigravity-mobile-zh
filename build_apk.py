@@ -15,7 +15,7 @@ BUILD_DIR = os.path.join(MODULE_DIR, "build")
 CLASSES_DIR = os.path.join(BUILD_DIR, "classes")
 BIN_DIR = os.path.join(MODULE_DIR, "bin")
 
-APK_NAME = "AntigravityMobileZh-v1.0.1.apk"
+APK_NAME = "AntigravityMobileZh-v1.0.2.apk"
 FIXED_ZIP_DT = (1981, 1, 1, 0, 0, 0)
 IS_WIN = os.name == "nt"
 
