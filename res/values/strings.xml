@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">反重力手机版汉化</string>
+    <string name="xposed_desc">Google Antigravity 手机版 (com.google.android.apps.antigravity) 全量资源级无损中文汉化模块（LSPosed API 102，不破坏官方签名与 Google 登录）</string>
+</resources>

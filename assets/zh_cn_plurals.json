@@ -1,0 +1,18 @@
+{
+  "composer_attachment_too_many": "每条消息最多可添加 %1$d 个附件。",
+  "conversation_background_tasks_count": "%1$d 个后台任务",
+  "conversation_step_plan_all_skipped": "已跳过 %d 步",
+  "conversation_step_plan_in_progress_count": "%d 步进行中",
+  "conversation_step_plan_summary": "%1$d/%2$d 步",
+  "conversation_step_plan_summary_failed": "%1$d/%2$d 步 · %3$d 项失败",
+  "conversation_step_plan_summary_failed_skipped": "%1$d/%2$d 步 · %3$d 项失败 · %4$d 项已跳过",
+  "conversation_step_plan_summary_skipped": "%1$d/%2$d 步 · %3$d 项已跳过",
+  "conversation_subagents_running_count": "%1$d 个子智能体运行中",
+  "conversation_subagents_waiting_count": "%1$d 个子智能体等待审批",
+  "conversation_work_failed_suffix": "%1$s · %2$d 项失败",
+  "conversation_work_thought_steps": "已思考（%1$d 步）",
+  "conversation_work_used_single_more": "已使用 %1$s 及其他 %2$d 项",
+  "conversation_work_used_two_more": "已使用 %1$s、%2$s 及其他 %3$d 项",
+  "newrun_repos": "%1$d 个仓库",
+  "plugins_shelf_see_count_more": "查看更多（%1$d）"
+}
