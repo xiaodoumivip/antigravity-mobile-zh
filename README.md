@@ -66,6 +66,8 @@ python build_apk.py
 生成的已签名 APK 位于 `bin/AntigravityMobileZh-v1.0.1.apk`。
 
 ---
+致谢：
+本项目认可Linux.DO
 
 ## 开源协议
 
