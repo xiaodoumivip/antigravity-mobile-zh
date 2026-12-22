@@ -67,7 +67,7 @@ python build_apk.py
 
 ---
 致谢：
-本项目认可Linux.DO
+本项目认可Linux.do
 
 ## 开源协议
 
